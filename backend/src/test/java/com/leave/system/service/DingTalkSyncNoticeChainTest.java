@@ -96,12 +96,12 @@ class DingTalkSyncNoticeChainTest {
         }
 
         @Override
-        protected void sendWorkNotice(String accessToken, String dingtalkUserId, String content) {
+        protected void sendWorkNotice(String accessToken, String dingtalkUserId, LeaveNoticeText.Message message) {
             sendAttempts++;
             if (sendFails.contains(dingtalkUserId)) {
                 throw new RuntimeException("send boom");
             }
-            sent.computeIfAbsent(dingtalkUserId, k -> new ArrayList<>()).add(content);
+            sent.computeIfAbsent(dingtalkUserId, k -> new ArrayList<>()).add(message.text());
         }
     }
 

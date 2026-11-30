@@ -162,6 +162,53 @@ class LeaveNoticeTextTest {
     }
 
     @Test
+    @DisplayName("Markdown: 标题 + 加粗关键数字 + 列表 + 引用, 块之间空一行 (钉钉会吞掉单个换行)")
+    void markdownLayout() {
+        LeaveNoticeText.Message m = LeaveNoticeText.compose(TODAY, twoDays(), new BigDecimal("7.5"),
+                new BigDecimal("2"), EXPIRY, true, false, null);
+        assertEquals("年假扣减通知", m.title());
+        assertEquals("### 年假扣减通知\n\n"
+                + "共扣减 **1.5天**：\n\n"
+                + "- 12月2日　1天\n"
+                + "- 12月3日　0.5天\n\n"
+                + "当前年假剩余 **7.5天**\n\n"
+                + "> ⚠️ 其中上年结转 **2天**，**12月31日** 后作废，请尽快休完。",
+                m.markdown());
+    }
+
+    @Test
+    @DisplayName("Markdown: 单日扣减一行; 到期提醒带数据截止说明")
+    void markdownSingleDayAndReminder() {
+        assertEquals("### 年假扣减通知\n\n12月3日 扣减 **0.5天**\n\n当前年假剩余 **7.5天**",
+                LeaveNoticeText.compose(TODAY, oneDay(), new BigDecimal("7.5"), BigDecimal.ZERO, EXPIRY,
+                        false, false, null).markdown());
+        LeaveNoticeText.Message r = LeaveNoticeText.compose(LocalDate.of(2026, 12, 1), null, new BigDecimal("9"),
+                new BigDecimal("4.5"), EXPIRY, true, true, LocalDate.of(2026, 11, 30));
+        assertEquals("年假到期提醒", r.title());
+        assertEquals("### 年假到期提醒\n\n"
+                + "当前年假剩余 **9天**\n\n"
+                + "> ⚠️ 其中上年结转 **4.5天**，**12月31日** 后作废，请尽快休完。\n\n"
+                + "数据截至 11月30日，此后请的假同步后才会计入。", r.markdown());
+    }
+
+    @Test
+    @DisplayName("Markdown: 透支写已透支, 没有余额数据时不写 null")
+    void markdownOverdrawnAndMissingBalance() {
+        String over = LeaveNoticeText.compose(TODAY, oneDay(), new BigDecimal("-1.5"), BigDecimal.ZERO, EXPIRY,
+                false, false, null).markdown();
+        assertTrue(over.contains("当前年假已透支 **1.5天**"), over);
+        String none = LeaveNoticeText.compose(TODAY, oneDay(), null, null, EXPIRY, false, false, null).markdown();
+        assertFalse(none.contains("null"), none);
+    }
+
+    @Test
+    @DisplayName("没有要说的内容: compose 返回 null, 和 build 一致")
+    void composeNullWhenNothingToSay() {
+        assertNull(LeaveNoticeText.compose(TODAY, new TreeMap<>(), new BigDecimal("9"), BigDecimal.ZERO, EXPIRY,
+                true, true, null));
+    }
+
+    @Test
     @DisplayName("只有 12 月的周一算到期提醒日")
     void expiryReminderDay() {
         // 2026-12: 周一是 7 / 14 / 21 / 28; 12-01 是周二

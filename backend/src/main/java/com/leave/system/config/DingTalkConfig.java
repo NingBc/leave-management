@@ -25,6 +25,20 @@ public class DingTalkConfig {
      */
     private List<String> notifyTestUserids = new ArrayList<>();
 
+    /**
+     * 通知卡片上「查看年假」按钮打开的地址, 填 H5 应用的首页地址 (员工在钉钉里点开年假系统用的那个)。
+     * 为空则发不带按钮的 Markdown 消息。
+     */
+    private String notifyLink = "";
+
+    public String getNotifyLink() {
+        return notifyLink;
+    }
+
+    public void setNotifyLink(String notifyLink) {
+        this.notifyLink = notifyLink == null ? "" : notifyLink.trim();
+    }
+
     public boolean isNotifyEnabled() {
         return notifyEnabled;
     }

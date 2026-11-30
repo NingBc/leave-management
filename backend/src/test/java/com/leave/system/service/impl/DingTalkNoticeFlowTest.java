@@ -3,6 +3,7 @@ package com.leave.system.service.impl;
 import com.leave.system.config.DingTalkConfig;
 import com.leave.system.dto.LeaveAccountDTO;
 import com.leave.system.entity.SysUser;
+import com.leave.system.service.LeaveNoticeText;
 import com.leave.system.service.LeaveService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -50,11 +51,11 @@ class DingTalkNoticeFlowTest {
         }
 
         @Override
-        protected void sendWorkNotice(String accessToken, String dingtalkUserId, String content) {
+        protected void sendWorkNotice(String accessToken, String dingtalkUserId, LeaveNoticeText.Message message) {
             if (dingtalkUserId.equals(failFor)) {
                 throw new RuntimeException("boom");
             }
-            sent.put(dingtalkUserId, content);
+            sent.put(dingtalkUserId, message.text());
         }
     }
 
