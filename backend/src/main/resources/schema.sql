@@ -136,4 +136,5 @@ INSERT INTO role_menu (role_id, menu_id) VALUES
 
 -- Sample Scheduled Job: DingTalk Sync
 INSERT INTO sys_job (job_name, job_group, invoke_target, cron_expression, status, remark) VALUES
-('钉钉数据同步', 'DEFAULT', 'dingTalkService.syncLeaveData()', '0 0 10 ? * MON', 0, '每周一上午10点自动从钉钉同步年假数据');
+('钉钉数据同步', 'DEFAULT', 'dingTalkService.syncLeaveData()', '0 0 10 ? * MON', 0, '每周一上午10点自动从钉钉同步年假数据'),
+('年假到期提醒(12月1日)', 'DEFAULT', 'dingTalkService.sendExpiryReminders()', '0 0 2 1 12 ?', 0, '每年 12 月 1 日北京时间上午10点 (服务器为 UTC, cron 写 02:00), 提醒上年结转还有剩余的人在年底前休完; 12/1 是周一时由每周同步任务代发, 本任务跳过');

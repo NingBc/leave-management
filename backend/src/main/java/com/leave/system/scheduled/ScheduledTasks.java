@@ -100,7 +100,7 @@ public class ScheduledTasks {
 
         log.info("🚀 Triggering DingTalk sync before expiry cleanup...");
         try {
-            dingTalkService.syncLeaveData();
+            dingTalkService.syncLeaveData(false);
         } catch (Exception e) {
             log.error("❌ DingTalk sync failed, proceeding with cleanup anyway", e);
             problems.add("钉钉同步失败: " + e.getMessage());

@@ -63,6 +63,9 @@ dingtalk:
  app-key: dingh45ic48sony0cjsr
  app-secret: Ojz8zc5Y3YlcI9Z8KK-Ic_1oQLepNYFOZUF9Y-eY-rzPuulcfLXntW1uDeAZDH-n
  sync-lookback-days: 27
+ # 年假钉钉通知: 默认关闭, 关闭时只在日志里演练。上线前先配 notify-test-userids 只给自己试发
+ notify-enabled: false
+ # notify-test-userids: 钉钉userid1,钉钉userid2
 dingtalk-app:
  corp-id: dingaf5da3fc8563c9d2f2c783f7214b6d69
  agent-id: 4223836288
