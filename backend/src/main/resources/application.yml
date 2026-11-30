@@ -63,8 +63,14 @@ dingtalk:
  app-key: dingh45ic48sony0cjsr
  app-secret: Ojz8zc5Y3YlcI9Z8KK-Ic_1oQLepNYFOZUF9Y-eY-rzPuulcfLXntW1uDeAZDH-n
  sync-lookback-days: 27
- # 年假钉钉通知: 默认关闭, 关闭时只在日志里演练。上线前先配 notify-test-userids 只给自己试发
- notify-enabled: false
+ # 年假钉钉通知: 已启用。临时停用或只给自己试发, 用启动参数覆盖即可, 不用改这个文件:
+ #   --dingtalk.notify-enabled=false              (只在日志里演练, 不真发)
+ #   --dingtalk.notify-test-userids=<钉钉userid>   (只给名单里的人发; 试发完务必去掉)
+ notify-enabled: true
+ # 通知卡片「查看年假」按钮打开的地址 (H5 应用首页); 留空则发不带按钮的消息
+ notify-link: "http://lm.yuanw.tech/login#/dashboard"
+ # 按钮上的文字
+ notify-link-title: 查看年假
  # notify-test-userids: 钉钉userid1,钉钉userid2
 dingtalk-app:
  corp-id: dingaf5da3fc8563c9d2f2c783f7214b6d69

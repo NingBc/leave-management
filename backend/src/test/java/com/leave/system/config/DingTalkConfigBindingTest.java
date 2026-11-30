@@ -51,6 +51,7 @@ class DingTalkConfigBindingTest {
     @DisplayName("notify-link: 默认为空; 命令行和 yml 都能绑定, 地址里的 # 不被当成注释截断")
     void notifyLinkBinding() throws Exception {
         assertEquals("", bind(new MapPropertySource("empty", Collections.emptyMap())).getNotifyLink());
+        assertEquals("查看年假", bind(new MapPropertySource("empty", Collections.emptyMap())).getNotifyLinkTitle());
 
         String link = "http://lm.yuanw.tech/login#/dashboard";
         Map<String, Object> cli = new java.util.HashMap<>();
@@ -64,12 +65,15 @@ class DingTalkConfigBindingTest {
     }
 
     @Test
-    @DisplayName("项目自带的 application.yml: 通知默认关, 且没有把同步回看天数等已有配置绑坏")
-    void shippedApplicationYmlKeepsNotifyOff() throws Exception {
+    @DisplayName("项目自带的 application.yml: 通知已启用且带跳转地址, 试发白名单必须为空, 同步回看天数等已有配置没绑坏")
+    void shippedApplicationYmlEnablesNotifyForEveryone() throws Exception {
         List<PropertySource<?>> loaded = new YamlPropertySourceLoader()
                 .load("application", new FileSystemResource("src/main/resources/application.yml"));
         DingTalkConfig c = bind(loaded.toArray(new PropertySource<?>[0]));
-        assertFalse(c.isNotifyEnabled(), "默认必须关闭");
+        assertTrue(c.isNotifyEnabled(), "上线配置应启用通知");
+        assertTrue(c.getNotifyTestUserids().isEmpty(), "试发白名单不能进到打包的配置里, 否则只有名单里的人收得到");
+        assertEquals("http://lm.yuanw.tech/login#/dashboard", c.getNotifyLink());
+        assertEquals("查看年假", c.getNotifyLinkTitle());
         assertEquals(27, c.getSyncLookbackDays());
     }
 
