@@ -219,11 +219,11 @@ public class DingTalkServiceImpl implements DingTalkService {
             }
             try {
                 LeaveAccountDTO account = leaveService.getAccount(user.getId(), today.getYear());
-                String text = LeaveNoticeText.build(today, deductions,
+                LeaveNoticeText.Message message = LeaveNoticeText.compose(today, deductions,
                         account.getTotalBalance(), account.getCarryOverRemaining(), account.getCarryOverExpiry(),
                         includeExpiry, showCutoff, LeaveNoticeText.parseSyncDate(account.getLastSyncTime()));
-                if (text != null) {
-                    deliver(run, user, text);
+                if (message != null) {
+                    deliver(run, user, message);
                 }
             } catch (Exception e) {
                 run.failed++;
@@ -235,10 +235,10 @@ public class DingTalkServiceImpl implements DingTalkService {
         return run;
     }
 
-    private void deliver(NoticeRun run, SysUser user, String text) {
+    private void deliver(NoticeRun run, SysUser user, LeaveNoticeText.Message message) {
         if (!dingTalkConfig.isNotifyEnabled()) {
             run.dryRun++;
-            log.info("📣 [演练, 未真正发送] {}:\n{}", user.getUsername(), text);
+            log.info("📣 [演练, 未真正发送] {}:\n{}", user.getUsername(), message.text());
             return;
         }
         if (run.tokenFailed) {
@@ -249,7 +249,7 @@ public class DingTalkServiceImpl implements DingTalkService {
             if (run.token == null) {
                 run.token = getAccessTokenForApp();
             }
-            sendWorkNotice(run.token, user.getDingtalkUserId(), text);
+            sendWorkNotice(run.token, user.getDingtalkUserId(), message);
             run.sent++;
             // 与同步一样控制 QPS
             Thread.sleep(60);
@@ -266,8 +266,12 @@ public class DingTalkServiceImpl implements DingTalkService {
         }
     }
 
-    /** 发钉钉「工作通知」(文本)。需要应用开通工作通知接口权限, 并把服务器出口 IP 加进应用白名单。 */
-    protected void sendWorkNotice(String accessToken, String dingtalkUserId, String content) throws ApiException {
+    /**
+     * 发钉钉「工作通知」。需要应用开通工作通知接口权限, 并把服务器出口 IP 加进应用白名单。
+     * 配了 notify-link 发带「查看年假」按钮的卡片, 没配发不带按钮的 Markdown 消息。
+     */
+    protected void sendWorkNotice(String accessToken, String dingtalkUserId, LeaveNoticeText.Message message)
+            throws ApiException {
         DefaultDingTalkClient client = new DefaultDingTalkClient(
                 "https://oapi.dingtalk.com/topapi/message/corpconversation/asyncsend_v2");
         client.setConnectTimeout(10000);
@@ -275,16 +279,42 @@ public class DingTalkServiceImpl implements DingTalkService {
         OapiMessageCorpconversationAsyncsendV2Request req = new OapiMessageCorpconversationAsyncsendV2Request();
         req.setAgentId(Long.valueOf(dingTalkAppConfig.getAgentId()));
         req.setUseridList(dingtalkUserId);
-        OapiMessageCorpconversationAsyncsendV2Request.Msg msg = new OapiMessageCorpconversationAsyncsendV2Request.Msg();
-        msg.setMsgtype("text");
-        OapiMessageCorpconversationAsyncsendV2Request.Text text = new OapiMessageCorpconversationAsyncsendV2Request.Text();
-        text.setContent(content);
-        msg.setText(text);
-        req.setMsg(msg);
+        req.setMsg(buildMsg(message, dingTalkConfig.getNotifyLink()));
         OapiMessageCorpconversationAsyncsendV2Response rsp = client.execute(req, accessToken);
         if (rsp.getErrcode() != 0) {
             throw new RuntimeException("DingTalk work notice failed: " + rsp.getErrcode() + " " + rsp.getErrmsg());
         }
+    }
+
+    /** 有跳转地址: action_card (Markdown 正文 + 「查看年假」按钮); 没有: markdown 消息 */
+    static OapiMessageCorpconversationAsyncsendV2Request.Msg buildMsg(LeaveNoticeText.Message message,
+            String link) {
+        OapiMessageCorpconversationAsyncsendV2Request.Msg msg = new OapiMessageCorpconversationAsyncsendV2Request.Msg();
+        if (link != null && !link.isBlank()) {
+            OapiMessageCorpconversationAsyncsendV2Request.ActionCard card = new OapiMessageCorpconversationAsyncsendV2Request.ActionCard();
+            card.setTitle(message.title());
+            card.setMarkdown(message.markdown());
+            card.setSingleTitle("查看年假");
+            card.setSingleUrl(openInDingTalk(link));
+            msg.setMsgtype("action_card");
+            msg.setActionCard(card);
+        } else {
+            OapiMessageCorpconversationAsyncsendV2Request.Markdown md = new OapiMessageCorpconversationAsyncsendV2Request.Markdown();
+            md.setTitle(message.title());
+            md.setText(message.markdown());
+            msg.setMsgtype("markdown");
+            msg.setMarkdown(md);
+        }
+        return msg;
+    }
+
+    /**
+     * 包成钉钉客户端的链接协议, 点开后在钉钉里打开 (手机内置浏览器, 电脑端侧边栏), 而不是跳到系统浏览器,
+     * 这样 H5 应用的钉钉免登仍然可用。
+     */
+    static String openInDingTalk(String url) {
+        return "dingtalk://dingtalkclient/page/link?url="
+                + java.net.URLEncoder.encode(url, java.nio.charset.StandardCharsets.UTF_8) + "&pc_slide=true";
     }
 
     @Override

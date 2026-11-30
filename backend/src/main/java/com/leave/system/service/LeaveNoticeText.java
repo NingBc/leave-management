@@ -32,6 +32,22 @@ public final class LeaveNoticeText {
     }
 
     /**
+     * 一条通知的三种形态: 钉钉卡片的标题、Markdown 正文 (卡片 / markdown 消息用), 以及纯文本 (演练日志、
+     * 没法用 Markdown 的场合)。三者内容一致, 只是排版不同。
+     */
+    public record Message(String title, String text, String markdown) {
+    }
+
+    /** 同 {@link #compose}, 只取纯文本; 没有要说的内容返回 null */
+    public static String build(LocalDate today, Map<LocalDate, BigDecimal> deductions,
+            BigDecimal totalBalance, BigDecimal carryOverRemaining, LocalDate carryOverExpiry,
+            boolean includeExpiry, boolean showCutoff, LocalDate cutoffDate) {
+        Message m = compose(today, deductions, totalBalance, carryOverRemaining, carryOverExpiry,
+                includeExpiry, showCutoff, cutoffDate);
+        return m == null ? null : m.text();
+    }
+
+    /**
      * @param today              通知发出的日期, 用来决定日期要不要带年份
      * @param deductions         本次同步实际新扣减的 日期 -> 天数, 可为空
      * @param totalBalance       当前年假剩余, 为空则不写; 负数表示透支
@@ -41,9 +57,9 @@ public final class LeaveNoticeText {
      * @param showCutoff         是否在末尾说明「数据截至哪天」。单独补发的提醒不是刚同步完的, 要写;
      *                           跟在同步后面发的不用写
      * @param cutoffDate         最近一次同步的日期, 为空则用不带日期的说法
-     * @return 消息正文; 没有任何要说的内容时返回 null (不要发)
+     * @return 消息; 没有任何要说的内容时返回 null (不要发)
      */
-    public static String build(LocalDate today, Map<LocalDate, BigDecimal> deductions,
+    public static Message compose(LocalDate today, Map<LocalDate, BigDecimal> deductions,
             BigDecimal totalBalance, BigDecimal carryOverRemaining, LocalDate carryOverExpiry,
             boolean includeExpiry, boolean showCutoff, LocalDate cutoffDate) {
         boolean hasDeduction = deductions != null && !deductions.isEmpty();
@@ -53,48 +69,67 @@ public final class LeaveNoticeText {
             return null;
         }
 
+        // 纯文本逐行; Markdown 按「块」(块之间空一行, 钉钉 Markdown 单个换行会被吞掉)
+        String title = hasDeduction ? "年假扣减通知" : "年假到期提醒";
         List<String> lines = new ArrayList<>();
+        List<String> blocks = new ArrayList<>();
+        lines.add("【" + title + "】");
+        blocks.add("### " + title);
         if (hasDeduction) {
-            lines.add("【年假扣减通知】");
             if (deductions.size() == 1) {
                 Map.Entry<LocalDate, BigDecimal> only = deductions.entrySet().iterator().next();
                 lines.add(formatDate(today, only.getKey()) + " 扣减 " + days(only.getValue()));
+                blocks.add(formatDate(today, only.getKey()) + " 扣减 **" + days(only.getValue()) + "**");
             } else {
                 BigDecimal total = deductions.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
                 lines.add("共扣减 " + days(total) + "：");
-                deductions.forEach((date, d) -> lines.add(formatDate(today, date) + " " + days(d)));
+                blocks.add("共扣减 **" + days(total) + "**：");
+                List<String> items = new ArrayList<>();
+                deductions.forEach((date, d) -> {
+                    lines.add(formatDate(today, date) + " " + days(d));
+                    items.add("- " + formatDate(today, date) + "　" + days(d));
+                });
+                blocks.add(String.join("\n", items));
             }
-        } else {
-            lines.add("【年假到期提醒】");
         }
 
         boolean overdrawn = totalBalance != null && totalBalance.compareTo(BigDecimal.ZERO) < 0;
         String expiryTail = null;
+        String expiryTailMd = null;
         if (hasExpiry) {
             LocalDate expiry = carryOverExpiry != null ? carryOverExpiry : LocalDate.of(today.getYear(), 12, 31);
             expiryTail = "上年结转 " + days(carryOverRemaining) + "，" + formatDate(today, expiry) + " 后作废，请尽快休完。";
+            expiryTailMd = "上年结转 **" + days(carryOverRemaining) + "**，**" + formatDate(today, expiry)
+                    + "** 后作废，请尽快休完。";
         }
 
         if (totalBalance == null || overdrawn) {
             if (overdrawn) {
                 lines.add("当前年假已透支 " + days(totalBalance.negate()));
+                blocks.add("当前年假已透支 **" + days(totalBalance.negate()) + "**");
             }
             if (expiryTail != null) {
                 lines.add("⚠️ " + expiryTail);
+                blocks.add("> ⚠️ " + expiryTailMd);
             }
         } else if (expiryTail != null) {
             lines.add("⚠️ 当前年假剩余 " + days(totalBalance) + "，其中" + expiryTail);
+            blocks.add("当前年假剩余 **" + days(totalBalance) + "**");
+            blocks.add("> ⚠️ 其中" + expiryTailMd);
         } else {
             lines.add("当前年假剩余 " + days(totalBalance));
+            blocks.add("当前年假剩余 **" + days(totalBalance) + "**");
         }
 
         if (showCutoff) {
-            lines.add(cutoffDate != null
+            String cutoff = cutoffDate != null
                     ? "数据截至 " + formatDate(today, cutoffDate) + "，此后请的假同步后才会计入。"
-                    : "数据以最近一次同步为准，此后请的假同步后才会计入。");
+                    : "数据以最近一次同步为准，此后请的假同步后才会计入。";
+            lines.add(cutoff);
+            blocks.add(cutoff);
         }
 
-        return String.join("\n", lines);
+        return new Message(title, String.join("\n", lines), String.join("\n\n", blocks));
     }
 
     /** 12 月的周一才追加到期提醒内容 (12 月 1 日不是周一时由单独的任务补发) */

@@ -48,6 +48,22 @@ class DingTalkConfigBindingTest {
     }
 
     @Test
+    @DisplayName("notify-link: 默认为空; 命令行和 yml 都能绑定, 地址里的 # 不被当成注释截断")
+    void notifyLinkBinding() throws Exception {
+        assertEquals("", bind(new MapPropertySource("empty", Collections.emptyMap())).getNotifyLink());
+
+        String link = "http://lm.yuanw.tech/login#/dashboard";
+        Map<String, Object> cli = new java.util.HashMap<>();
+        cli.put("dingtalk.notify-link", link);
+        assertEquals(link, bind(new MapPropertySource("cli", cli)).getNotifyLink());
+
+        String yml = "dingtalk:\n notify-link: \"" + link + "\"\n";
+        List<PropertySource<?>> loaded = new YamlPropertySourceLoader()
+                .load("t", new ByteArrayResource(yml.getBytes()));
+        assertEquals(link, bind(loaded.toArray(new PropertySource<?>[0])).getNotifyLink());
+    }
+
+    @Test
     @DisplayName("项目自带的 application.yml: 通知默认关, 且没有把同步回看天数等已有配置绑坏")
     void shippedApplicationYmlKeepsNotifyOff() throws Exception {
         List<PropertySource<?>> loaded = new YamlPropertySourceLoader()
