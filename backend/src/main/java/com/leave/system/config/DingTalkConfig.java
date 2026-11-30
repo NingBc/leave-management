@@ -4,6 +4,9 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Data
 @Component
 @ConfigurationProperties(prefix = "dingtalk")
@@ -11,6 +14,32 @@ public class DingTalkConfig {
     private String appKey;
     private String appSecret;
     private int syncLookbackDays = 7; // Default to 10 days
+
+    /**
+     * 年假通知总开关, 默认关。关闭时只在日志里演练 (打印会发给谁、发什么), 不真正调用钉钉。
+     */
+    private boolean notifyEnabled = false;
+
+    /**
+     * 通知白名单 (钉钉 userid, 逗号分隔)。非空时只给名单里的人发, 用于上线前给自己试发。
+     */
+    private List<String> notifyTestUserids = new ArrayList<>();
+
+    public boolean isNotifyEnabled() {
+        return notifyEnabled;
+    }
+
+    public void setNotifyEnabled(boolean notifyEnabled) {
+        this.notifyEnabled = notifyEnabled;
+    }
+
+    public List<String> getNotifyTestUserids() {
+        return notifyTestUserids;
+    }
+
+    public void setNotifyTestUserids(List<String> notifyTestUserids) {
+        this.notifyTestUserids = notifyTestUserids == null ? new ArrayList<>() : notifyTestUserids;
+    }
 
     public String getAppKey() {
         return appKey;

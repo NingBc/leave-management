@@ -8,14 +8,18 @@ import com.alibaba.fastjson.JSONObject;
 import com.dingtalk.api.DefaultDingTalkClient;
 import com.dingtalk.api.request.OapiAttendanceGetleavetimebynamesRequest;
 import com.dingtalk.api.request.OapiGettokenRequest;
+import com.dingtalk.api.request.OapiMessageCorpconversationAsyncsendV2Request;
 import com.dingtalk.api.response.OapiAttendanceGetleavetimebynamesResponse;
 import com.dingtalk.api.response.OapiGettokenResponse;
+import com.dingtalk.api.response.OapiMessageCorpconversationAsyncsendV2Response;
+import com.leave.system.dto.LeaveAccountDTO;
 import com.leave.system.entity.SysUser;
 import com.leave.system.mapper.LeaveRecordMapper;
 import com.leave.system.mapper.SysUserMapper;
 import com.leave.system.service.DingTalkService;
 import com.leave.system.config.DingTalkConfig;
 import com.leave.system.config.DingTalkAppConfig;
+import com.leave.system.service.LeaveNoticeText;
 import com.leave.system.service.LeaveService;
 import com.taobao.api.ApiException;
 import com.taobao.api.internal.util.StringUtils;
@@ -28,9 +32,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.DayOfWeek;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.AbstractMap;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 @Service("dingTalkService")
 public class DingTalkServiceImpl implements DingTalkService {
@@ -56,15 +66,32 @@ public class DingTalkServiceImpl implements DingTalkService {
     @Lazy
     private DingTalkServiceImpl self;
 
+    /** 当前日期。单独成方法, 便于测试里模拟 12 月 / 周一 */
+    protected LocalDate today() {
+        return LocalDate.now();
+    }
+
+    /** 当天已发过到期提醒的日期, 防止同一天里周一手动同步 + 定时同步重复发。仅内存, 重启即清空。 */
+    private volatile LocalDate lastExpiryReminderDate;
+
     @Override
     public void syncLeaveData() {
-        log.info("Starting DingTalk leave data sync...");
+        syncLeaveData(true);
+    }
+
+    @Override
+    public void syncLeaveData(boolean notify) {
+        log.info("Starting DingTalk leave data sync (notify={})...", notify);
+        // 本次同步实际新扣减的 用户 -> (日期 -> 天数)。只记录真正入账成功的差额,
+        // 所以同一笔不会在下一次同步 (回看 27 天) 时被重复通知。
+        Map<Long, TreeMap<LocalDate, BigDecimal>> appliedByUser = new HashMap<>();
+        List<SysUser> users = Collections.emptyList();
         try {
             String accessToken = getAccessToken();
             log.info("AccessToken fetched successfully.");
 
             // Calculate date range: based on lookback days from config
-            LocalDate today = LocalDate.now();
+            LocalDate today = today();
             int lookbackDays = dingTalkConfig.getSyncLookbackDays();
             LocalDate lastWeek = today.minusDays(lookbackDays);
             log.info("Sync lookback period: {} days", lookbackDays);
@@ -74,7 +101,7 @@ public class DingTalkServiceImpl implements DingTalkService {
             log.info("Syncing data from {} to {}", fromDateStr, toDateStr);
 
             // Get users with dingtalkUserId
-            List<SysUser> users = userMapper.selectUsersWithDingtalkId();
+            users = userMapper.selectUsersWithDingtalkId();
             if (users.isEmpty()) {
                 log.info("No users with DingTalk ID found.");
                 return;
@@ -84,7 +111,11 @@ public class DingTalkServiceImpl implements DingTalkService {
             // Sequential sync with a small delay to respect DingTalk QPS limits (max 20/s)
             for (SysUser user : users) {
                 log.info("Fetching data for user: {} (DingTalk ID: {})", user.getUsername(), user.getDingtalkUserId());
-                fetchForSingleUser(accessToken, fromDateStr, toDateStr, user);
+                TreeMap<LocalDate, BigDecimal> applied = new TreeMap<>();
+                fetchForSingleUser(accessToken, fromDateStr, toDateStr, user, applied);
+                if (!applied.isEmpty()) {
+                    appliedByUser.put(user.getId(), applied);
+                }
 
                 try {
                     // 50ms interval ensures we don't exceed 20 QPS (1000ms / 50ms = 20)
@@ -98,6 +129,161 @@ public class DingTalkServiceImpl implements DingTalkService {
             log.info("DingTalk leave data sync completed.");
         } catch (Exception e) {
             log.error("Error syncing DingTalk data", e);
+        }
+
+        // 通知放在同步 try 块之外: 无论同步中途是否出错, 已经入账的扣减都应该通知到;
+        // 通知本身出任何问题也只记日志, 不能影响同步结果。
+        if (notify && !users.isEmpty()) {
+            try {
+                LocalDate today = today();
+                boolean testMode = isTestMode();
+                boolean includeExpiry = LeaveNoticeText.isExpiryReminderDay(today)
+                        && (testMode || !today.equals(lastExpiryReminderDate));
+                NoticeRun run = notifyUsers(users, appliedByUser, includeExpiry, false);
+                // 只有真发了且没有失败才记「当天已发」: 全部失败 (如 IP 不在白名单) 时不能把重跑也堵死。
+                // 试发 (白名单) 模式不记, 否则试发会把当天正式的提醒占掉。
+                if (includeExpiry && !testMode && dingTalkConfig.isNotifyEnabled()
+                        && run.sent > 0 && run.failed == 0) {
+                    lastExpiryReminderDate = today;
+                }
+            } catch (Exception e) {
+                log.error("Error sending leave notices after sync", e);
+            }
+        }
+    }
+
+    @Override
+    public void sendExpiryReminders() {
+        LocalDate today = today();
+        // 试发 (配了白名单) 时绕过「周一跳过」和「当天已发」两条规则: 试发可能就在周一做,
+        // 也可能在 12/1 定时任务跑过之后做, 都得能真发出去; 并且不占用「当天已发」标记。
+        boolean testMode = isTestMode();
+        if (!testMode && today.getDayOfWeek() == DayOfWeek.MONDAY) {
+            log.info("今天是周一, 到期提醒由每周同步任务一并发送, 跳过单独提醒");
+            return;
+        }
+        if (!testMode && today.equals(lastExpiryReminderDate)) {
+            log.info("今天已发过到期提醒, 跳过");
+            return;
+        }
+        List<SysUser> users = userMapper.selectUsersWithDingtalkId();
+        // 单独补发的提醒不是刚同步完发的, 要在末尾写明数据截至哪天, 否则同步之后请的假会让人误解
+        NoticeRun run = notifyUsers(users, Collections.emptyMap(), true, true);
+        if (!testMode && dingTalkConfig.isNotifyEnabled() && run.sent > 0 && run.failed == 0) {
+            lastExpiryReminderDate = today;
+        }
+        if (run.sent == 0 && run.failed > 0) {
+            // 一条都没发出去 (权限没开 / IP 不在白名单 / token 失败): 抛出去, 让任务列表显示失败。
+            // 一条都没发成, 所以修好后重跑不会重复打扰任何人。
+            throw new IllegalStateException("到期提醒全部发送失败 (" + run.failed
+                    + " 人), 请检查钉钉应用的工作通知权限与服务器出口 IP 白名单, 详见日志");
+        }
+    }
+
+    /** 配了白名单就是试发模式: 只发给名单里的人 */
+    private boolean isTestMode() {
+        return !dingTalkConfig.getNotifyTestUserids().isEmpty();
+    }
+
+    /** 一次通知过程的上下文: 复用同一个 access_token, 并统计结果 */
+    static class NoticeRun {
+        String token;
+        boolean tokenFailed;
+        boolean aborted;
+        int sent;
+        int failed;
+        int dryRun;
+    }
+
+    /**
+     * 按人汇总后发通知: 有扣减的发扣减通知 (到期提醒期内末尾追加结转作废提醒);
+     * 没有扣减但处于到期提醒期、且上年结转还有剩余的发到期提醒。
+     */
+    NoticeRun notifyUsers(List<SysUser> users, Map<Long, TreeMap<LocalDate, BigDecimal>> appliedByUser,
+            boolean includeExpiry, boolean showCutoff) {
+        LocalDate today = today();
+        NoticeRun run = new NoticeRun();
+        List<String> whitelist = dingTalkConfig.getNotifyTestUserids();
+
+        for (SysUser user : users) {
+            if (run.aborted) {
+                break;
+            }
+            TreeMap<LocalDate, BigDecimal> deductions = appliedByUser.get(user.getId());
+            boolean hasDeduction = deductions != null && !deductions.isEmpty();
+            if (!hasDeduction && !includeExpiry) {
+                continue;
+            }
+            if (!whitelist.isEmpty() && !whitelist.contains(user.getDingtalkUserId())) {
+                continue;
+            }
+            try {
+                LeaveAccountDTO account = leaveService.getAccount(user.getId(), today.getYear());
+                String text = LeaveNoticeText.build(today, deductions,
+                        account.getTotalBalance(), account.getCarryOverRemaining(), account.getCarryOverExpiry(),
+                        includeExpiry, showCutoff, LeaveNoticeText.parseSyncDate(account.getLastSyncTime()));
+                if (text != null) {
+                    deliver(run, user, text);
+                }
+            } catch (Exception e) {
+                run.failed++;
+                log.error("❌ Failed to prepare leave notice for user {}", user.getUsername(), e);
+            }
+        }
+        log.info("📣 Leave notices done: sent={}, dry-run={}, failed={} (includeExpiry={}, enabled={})",
+                run.sent, run.dryRun, run.failed, includeExpiry, dingTalkConfig.isNotifyEnabled());
+        return run;
+    }
+
+    private void deliver(NoticeRun run, SysUser user, String text) {
+        if (!dingTalkConfig.isNotifyEnabled()) {
+            run.dryRun++;
+            log.info("📣 [演练, 未真正发送] {}:\n{}", user.getUsername(), text);
+            return;
+        }
+        if (run.tokenFailed) {
+            run.failed++;
+            return;
+        }
+        try {
+            if (run.token == null) {
+                run.token = getAccessTokenForApp();
+            }
+            sendWorkNotice(run.token, user.getDingtalkUserId(), text);
+            run.sent++;
+            // 与同步一样控制 QPS
+            Thread.sleep(60);
+        } catch (InterruptedException e) {
+            // 线程被中断 (应用关闭等): 停止后续发送, 不要在被中断的线程上继续打钉钉
+            Thread.currentThread().interrupt();
+            run.aborted = true;
+        } catch (Exception e) {
+            run.failed++;
+            if (run.token == null) {
+                run.tokenFailed = true;
+            }
+            log.error("❌ Failed to send leave notice to user {}", user.getUsername(), e);
+        }
+    }
+
+    /** 发钉钉「工作通知」(文本)。需要应用开通工作通知接口权限, 并把服务器出口 IP 加进应用白名单。 */
+    protected void sendWorkNotice(String accessToken, String dingtalkUserId, String content) throws ApiException {
+        DefaultDingTalkClient client = new DefaultDingTalkClient(
+                "https://oapi.dingtalk.com/topapi/message/corpconversation/asyncsend_v2");
+        client.setConnectTimeout(10000);
+        client.setReadTimeout(15000);
+        OapiMessageCorpconversationAsyncsendV2Request req = new OapiMessageCorpconversationAsyncsendV2Request();
+        req.setAgentId(Long.valueOf(dingTalkAppConfig.getAgentId()));
+        req.setUseridList(dingtalkUserId);
+        OapiMessageCorpconversationAsyncsendV2Request.Msg msg = new OapiMessageCorpconversationAsyncsendV2Request.Msg();
+        msg.setMsgtype("text");
+        OapiMessageCorpconversationAsyncsendV2Request.Text text = new OapiMessageCorpconversationAsyncsendV2Request.Text();
+        text.setContent(content);
+        msg.setText(text);
+        req.setMsg(msg);
+        OapiMessageCorpconversationAsyncsendV2Response rsp = client.execute(req, accessToken);
+        if (rsp.getErrcode() != 0) {
+            throw new RuntimeException("DingTalk work notice failed: " + rsp.getErrcode() + " " + rsp.getErrmsg());
         }
     }
 
@@ -129,7 +315,7 @@ public class DingTalkServiceImpl implements DingTalkService {
         }
     }
 
-    private String getAccessToken() throws ApiException {
+    protected String getAccessToken() throws ApiException {
         DefaultDingTalkClient client = new DefaultDingTalkClient("https://oapi.dingtalk.com/gettoken");
         client.setConnectTimeout(5000);
         client.setReadTimeout(10000);
@@ -145,7 +331,7 @@ public class DingTalkServiceImpl implements DingTalkService {
         }
     }
 
-    private String getAccessTokenForApp() throws ApiException {
+    protected String getAccessTokenForApp() throws ApiException {
         DefaultDingTalkClient client = new DefaultDingTalkClient("https://oapi.dingtalk.com/gettoken");
         client.setConnectTimeout(5000);
         client.setReadTimeout(10000);
@@ -162,37 +348,43 @@ public class DingTalkServiceImpl implements DingTalkService {
     }
 
     // Helper to fetch for single user to ensure data integrity
-    private void fetchForSingleUser(String accessToken, String fromDateStr, String toDateStr, SysUser user) {
+    private void fetchForSingleUser(String accessToken, String fromDateStr, String toDateStr, SysUser user,
+            Map<LocalDate, BigDecimal> applied) {
         try {
-            DefaultDingTalkClient client = new DefaultDingTalkClient(
-                    "https://oapi.dingtalk.com/topapi/attendance/getleavetimebynames");
-            client.setConnectTimeout(10000);
-            client.setReadTimeout(20000); // Larger timeout for complex attendance query
-            OapiAttendanceGetleavetimebynamesRequest req = new OapiAttendanceGetleavetimebynamesRequest();
-            req.setUserid(user.getDingtalkUserId());
-            req.setLeaveNames("年假");
-            req.setFromDate(StringUtils.parseDateTime(fromDateStr));
-            req.setToDate(StringUtils.parseDateTime(toDateStr));
-            OapiAttendanceGetleavetimebynamesResponse rsp = client.execute(req, accessToken);
-
-            if (rsp.getErrcode() != 0) {
-                log.error("Failed to fetch for user {}: {}", user.getUsername(), rsp.getErrmsg());
-                return;
-            }
-
-            String body = rsp.getBody();
+            String body = fetchLeaveBody(accessToken, fromDateStr, toDateStr, user);
             if (body == null || body.trim().isEmpty()) {
                 log.warn("Empty response body for user: {}", user.getUsername());
                 return;
             }
 
-            processResponse(body, user);
+            processResponse(body, user, applied);
         } catch (Exception e) {
             log.error("Error fetching for user " + user.getUsername(), e);
         }
     }
 
-    private void processResponse(String jsonBody, SysUser user) {
+    /** 调钉钉考勤接口取某人这段时间的「年假」明细原文; 接口报错返回 null。单独成方法便于测试替换。 */
+    protected String fetchLeaveBody(String accessToken, String fromDateStr, String toDateStr, SysUser user)
+            throws ApiException {
+        DefaultDingTalkClient client = new DefaultDingTalkClient(
+                "https://oapi.dingtalk.com/topapi/attendance/getleavetimebynames");
+        client.setConnectTimeout(10000);
+        client.setReadTimeout(20000); // Larger timeout for complex attendance query
+        OapiAttendanceGetleavetimebynamesRequest req = new OapiAttendanceGetleavetimebynamesRequest();
+        req.setUserid(user.getDingtalkUserId());
+        req.setLeaveNames("年假");
+        req.setFromDate(StringUtils.parseDateTime(fromDateStr));
+        req.setToDate(StringUtils.parseDateTime(toDateStr));
+        OapiAttendanceGetleavetimebynamesResponse rsp = client.execute(req, accessToken);
+
+        if (rsp.getErrcode() != 0) {
+            log.error("Failed to fetch for user {}: {}", user.getUsername(), rsp.getErrmsg());
+            return null;
+        }
+        return rsp.getBody();
+    }
+
+    private void processResponse(String jsonBody, SysUser user, Map<LocalDate, BigDecimal> applied) {
         if (jsonBody == null)
             return;
         JSONObject root = JSON.parseObject(jsonBody);
@@ -223,7 +415,10 @@ public class DingTalkServiceImpl implements DingTalkService {
                         try {
                             double value = Double.parseDouble(valueStr);
                             if (value > 0) {
-                                self.saveLeaveRecord(user, dateStr, value);
+                                Map.Entry<LocalDate, BigDecimal> done = self.saveLeaveRecord(user, dateStr, value);
+                                if (done != null) {
+                                    applied.merge(done.getKey(), done.getValue(), BigDecimal::add);
+                                }
                             } else {
                                 log.info("Skipping zero value entry");
                             }
@@ -237,7 +432,7 @@ public class DingTalkServiceImpl implements DingTalkService {
     }
 
     @Transactional(rollbackFor = Exception.class)
-    protected void saveLeaveRecord(SysUser user, String dateStr, double days) {
+    protected Map.Entry<LocalDate, BigDecimal> saveLeaveRecord(SysUser user, String dateStr, double days) {
         LocalDate date;
         try {
             // Try parsing as DateTime first (e.g., "2025-12-02 00:00:00")
@@ -270,6 +465,8 @@ public class DingTalkServiceImpl implements DingTalkService {
                 leaveService.applyLeave(user.getId(), date, date, diff);
                 log.info("✅ Applied delta for user {}: {} - {} days",
                         user.getUsername(), date, diff);
+                // 只有真正入账成功才返回, 通知据此汇总
+                return new AbstractMap.SimpleEntry<>(date, diff);
             } catch (Exception e) {
                 log.error("❌ Failed to apply delta for user {}: {}", user.getUsername(), e.getMessage(), e);
             }
@@ -280,5 +477,6 @@ public class DingTalkServiceImpl implements DingTalkService {
         } else {
             log.info("⏭️ Data consistent for user {} on {}: {} days", user.getUsername(), date, reportDays);
         }
+        return null;
     }
 }
