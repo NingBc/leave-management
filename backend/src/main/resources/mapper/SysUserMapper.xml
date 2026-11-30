@@ -18,8 +18,18 @@
         SELECT * FROM sys_user WHERE deleted = 0
     </select>
 
+    <!-- 员工管理 / 休假管理列表按工号排: 工号形如 CBJ-101, 先按前缀、再按「-」后面的数字大小 (CBJ-99 排在 CBJ-101 前),
+         没有工号的排最后, 最后用 id 兜底让翻页顺序稳定 -->
+    <sql id="orderByEmployeeNumber">
+        ORDER BY (employee_number IS NULL OR employee_number = ''),
+                 SUBSTRING_INDEX(employee_number, '-', 1),
+                 CAST(SUBSTRING_INDEX(employee_number, '-', -1) AS UNSIGNED),
+                 id ASC
+    </sql>
+
     <select id="selectAllUsersPage" resultType="SysUser">
-        SELECT * FROM sys_user WHERE deleted = 0 ORDER BY id ASC
+        SELECT * FROM sys_user WHERE deleted = 0
+        <include refid="orderByEmployeeNumber"/>
     </select>
 
     <select id="selectActiveUsers" resultType="SysUser">
@@ -27,7 +37,8 @@
     </select>
 
     <select id="selectActiveUsersPage" resultType="SysUser">
-        SELECT * FROM sys_user WHERE (status != 'RESIGNED' OR status IS NULL) AND deleted = 0 ORDER BY id ASC
+        SELECT * FROM sys_user WHERE (status != 'RESIGNED' OR status IS NULL) AND deleted = 0
+        <include refid="orderByEmployeeNumber"/>
     </select>
 
     <select id="selectUsersWithDingtalkId" resultType="SysUser">
