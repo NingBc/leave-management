@@ -31,6 +31,18 @@ public class DingTalkConfig {
      */
     private String notifyLink = "";
 
+    /** 通知卡片上按钮的文字, 留空按「查看年假」 */
+    private String notifyLinkTitle = "查看年假";
+
+    public String getNotifyLinkTitle() {
+        return notifyLinkTitle;
+    }
+
+    public void setNotifyLinkTitle(String notifyLinkTitle) {
+        this.notifyLinkTitle = notifyLinkTitle == null || notifyLinkTitle.isBlank() ? "查看年假"
+                : notifyLinkTitle.trim();
+    }
+
     public String getNotifyLink() {
         return notifyLink;
     }

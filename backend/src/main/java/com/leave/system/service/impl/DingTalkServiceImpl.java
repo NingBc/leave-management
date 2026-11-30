@@ -279,22 +279,22 @@ public class DingTalkServiceImpl implements DingTalkService {
         OapiMessageCorpconversationAsyncsendV2Request req = new OapiMessageCorpconversationAsyncsendV2Request();
         req.setAgentId(Long.valueOf(dingTalkAppConfig.getAgentId()));
         req.setUseridList(dingtalkUserId);
-        req.setMsg(buildMsg(message, dingTalkConfig.getNotifyLink()));
+        req.setMsg(buildMsg(message, dingTalkConfig.getNotifyLink(), dingTalkConfig.getNotifyLinkTitle()));
         OapiMessageCorpconversationAsyncsendV2Response rsp = client.execute(req, accessToken);
         if (rsp.getErrcode() != 0) {
             throw new RuntimeException("DingTalk work notice failed: " + rsp.getErrcode() + " " + rsp.getErrmsg());
         }
     }
 
-    /** 有跳转地址: action_card (Markdown 正文 + 「查看年假」按钮); 没有: markdown 消息 */
+    /** 有跳转地址: action_card (Markdown 正文 + 按钮); 没有: markdown 消息 */
     static OapiMessageCorpconversationAsyncsendV2Request.Msg buildMsg(LeaveNoticeText.Message message,
-            String link) {
+            String link, String buttonTitle) {
         OapiMessageCorpconversationAsyncsendV2Request.Msg msg = new OapiMessageCorpconversationAsyncsendV2Request.Msg();
         if (link != null && !link.isBlank()) {
             OapiMessageCorpconversationAsyncsendV2Request.ActionCard card = new OapiMessageCorpconversationAsyncsendV2Request.ActionCard();
             card.setTitle(message.title());
             card.setMarkdown(message.markdown());
-            card.setSingleTitle("查看年假");
+            card.setSingleTitle(buttonTitle == null || buttonTitle.isBlank() ? "查看年假" : buttonTitle);
             card.setSingleUrl(openInDingTalk(link));
             msg.setMsgtype("action_card");
             msg.setActionCard(card);
