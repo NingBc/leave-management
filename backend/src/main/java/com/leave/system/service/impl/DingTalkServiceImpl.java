@@ -246,13 +246,10 @@ public class DingTalkServiceImpl implements DingTalkService {
             return;
         }
         try {
-            if (run.token == null) {
-                run.token = getAccessTokenForApp();
-            }
-            sendWorkNotice(run.token, user.getDingtalkUserId(), message);
+            sendWithRetry(run, user, message);
             run.sent++;
             // 与同步一样控制 QPS
-            Thread.sleep(60);
+            pause(60);
         } catch (InterruptedException e) {
             // 线程被中断 (应用关闭等): 停止后续发送, 不要在被中断的线程上继续打钉钉
             Thread.currentThread().interrupt();
@@ -264,6 +261,52 @@ public class DingTalkServiceImpl implements DingTalkService {
             }
             log.error("❌ Failed to send leave notice to user {}", user.getUsername(), e);
         }
+    }
+
+    /** 被钉钉限流 (90002) 时最多试几次 (含第一次) */
+    static final int RATE_LIMIT_MAX_ATTEMPTS = 5;
+
+    /**
+     * 发一条通知; 被钉钉限流时退避重试。
+     *
+     * <p>
+     * 钉钉对工作通知接口有全平台的每秒总量限制 (subcode 90002), 整点那几秒所有应用一起调用,
+     * 很容易撞上 (2026-12-01 10:00 的 12/1 提醒就因此丢了 5 个人)。限制 1 秒后解除,
+     * 所以等一会再发就能成功。退避 1s、2s、3s、4s, 总共最多等 10 秒, 仍失败才算这个人失败。
+     * 其它错误 (权限、IP 白名单、userid 无效等) 重试没有意义, 直接抛出。
+     */
+    private void sendWithRetry(NoticeRun run, SysUser user, LeaveNoticeText.Message message) throws Exception {
+        for (int attempt = 1;; attempt++) {
+            try {
+                if (run.token == null) {
+                    run.token = getAccessTokenForApp();
+                }
+                sendWorkNotice(run.token, user.getDingtalkUserId(), message);
+                return;
+            } catch (Exception e) {
+                if (!isRateLimited(e) || attempt >= RATE_LIMIT_MAX_ATTEMPTS) {
+                    throw e;
+                }
+                long waitMs = 1000L * attempt;
+                log.warn("⏳ DingTalk rate limited while notifying {}, retry {}/{} in {}ms",
+                        user.getUsername(), attempt, RATE_LIMIT_MAX_ATTEMPTS - 1, waitMs);
+                pause(waitMs);
+            }
+        }
+    }
+
+    /** 钉钉限流的报错: subcode=90002「调用该接口次数过多, 超出最大 qps」 */
+    static boolean isRateLimited(Throwable e) {
+        String msg = e.getMessage();
+        if (msg == null) {
+            return false;
+        }
+        return msg.contains("90002") || msg.contains("次数过多") || msg.toLowerCase().contains("qps");
+    }
+
+    /** 间隔等待; 单独成方法是为了测试里不用真睡 */
+    protected void pause(long millis) throws InterruptedException {
+        Thread.sleep(millis);
     }
 
     /**

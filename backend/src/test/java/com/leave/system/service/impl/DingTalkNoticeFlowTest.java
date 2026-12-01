@@ -43,6 +43,10 @@ class DingTalkNoticeFlowTest {
         final Map<String, String> sent = new LinkedHashMap<>();
         int tokenFetches;
         String failFor;
+        /** 每个人前几次发送被钉钉限流 (90002), 之后才成功 */
+        int rateLimitedAttempts;
+        final Map<String, Integer> attempts = new HashMap<>();
+        final List<Long> pauses = new ArrayList<>();
 
         @Override
         protected String getAccessTokenForApp() {
@@ -51,12 +55,83 @@ class DingTalkNoticeFlowTest {
         }
 
         @Override
+        protected void pause(long millis) {
+            pauses.add(millis);
+        }
+
+        @Override
         protected void sendWorkNotice(String accessToken, String dingtalkUserId, LeaveNoticeText.Message message) {
+            int n = attempts.merge(dingtalkUserId, 1, Integer::sum);
             if (dingtalkUserId.equals(failFor)) {
                 throw new RuntimeException("boom");
             }
+            if (n <= rateLimitedAttempts) {
+                throw new RuntimeException("DingTalk work notice failed: 88 ding talk error[subcode=90002,"
+                        + "submsg=当前所有钉钉应用调用该接口次数过多，超出了该接口承受的最大qps，请求被暂时限制了]");
+            }
             sent.put(dingtalkUserId, message.text());
         }
+    }
+
+    @Test
+    @DisplayName("被钉钉限流 (90002): 退避重试后发出去, 不算失败, 也不用重新取 token")
+    void rateLimitedSendIsRetriedUntilItGoesThrough() {
+        service.rateLimitedAttempts = 2;
+        Map<Long, TreeMap<LocalDate, BigDecimal>> applied = new HashMap<>();
+        applied.put(2L, deducted("1"));
+
+        DingTalkServiceImpl.NoticeRun run = service.notifyUsers(users, applied, false, false);
+
+        assertEquals(1, run.sent);
+        assertEquals(0, run.failed);
+        assertEquals(3, service.attempts.get("ding-b"), "前两次被限流, 第三次成功");
+        assertTrue(service.sent.containsKey("ding-b"));
+        assertEquals(1, service.tokenFetches, "重试不重新取 token");
+        // 两次退避 1s、2s, 之后是发送后的 60ms 间隔
+        assertEquals(Arrays.asList(1000L, 2000L, 60L), service.pauses);
+    }
+
+    @Test
+    @DisplayName("一直被限流: 试满 5 次后才算这个人失败, 退避时间有上限, 不影响其他人")
+    void persistentRateLimitGivesUpAfterMaxAttemptsAndKeepsGoing() {
+        service.rateLimitedAttempts = 100;
+        service.attempts.clear();
+        Map<Long, TreeMap<LocalDate, BigDecimal>> applied = new HashMap<>();
+        applied.put(1L, deducted("1"));
+
+        DingTalkServiceImpl.NoticeRun run = service.notifyUsers(users, applied, false, false);
+
+        assertEquals(0, run.sent);
+        assertEquals(1, run.failed);
+        assertEquals(DingTalkServiceImpl.RATE_LIMIT_MAX_ATTEMPTS, service.attempts.get("ding-a"));
+        assertEquals(Arrays.asList(1000L, 2000L, 3000L, 4000L), service.pauses, "最多等 10 秒");
+    }
+
+    @Test
+    @DisplayName("非限流的错误 (权限/白名单/userid 无效) 不重试, 立刻算失败")
+    void otherErrorsAreNotRetried() {
+        service.failFor = "ding-a";
+        Map<Long, TreeMap<LocalDate, BigDecimal>> applied = new HashMap<>();
+        applied.put(1L, deducted("1"));
+
+        DingTalkServiceImpl.NoticeRun run = service.notifyUsers(users, applied, false, false);
+
+        assertEquals(1, run.failed);
+        assertEquals(1, service.attempts.get("ding-a"), "只试了一次");
+        assertTrue(service.pauses.isEmpty(), "没有退避等待");
+    }
+
+    @Test
+    @DisplayName("限流报错的识别: 90002 / 次数过多 / qps 算限流, 其它报错和空消息不算")
+    void rateLimitDetection() {
+        assertTrue(DingTalkServiceImpl.isRateLimited(new RuntimeException(
+                "DingTalk work notice failed: 88 ding talk error[subcode=90002,submsg=x]")));
+        assertTrue(DingTalkServiceImpl.isRateLimited(new RuntimeException("调用该接口次数过多")));
+        assertTrue(DingTalkServiceImpl.isRateLimited(new RuntimeException("exceeds max QPS")));
+        assertFalse(DingTalkServiceImpl.isRateLimited(new RuntimeException(
+                "DingTalk work notice failed: 40014 invalid access_token")));
+        assertFalse(DingTalkServiceImpl.isRateLimited(new RuntimeException("not in white list ip")));
+        assertFalse(DingTalkServiceImpl.isRateLimited(new RuntimeException((String) null)));
     }
 
     private RecordingService service;
