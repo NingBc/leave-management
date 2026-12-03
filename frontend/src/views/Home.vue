@@ -23,7 +23,12 @@
             <p class="cutoff">
               <el-icon><Clock /></el-icon>
               <span v-if="sync.ok">
-                数据已同步至 <b>{{ sync.cutoffDateShort }}</b><template v-if="sync.daysAgo === 0">（今日 {{ sync.clockShort }} 同步）</template><template v-else>（{{ sync.daysAgo }} 天前同步）</template>，之后请的假未扣减
+                <template v-if="sync.daysAgo === 0">
+                  数据截至 <b>{{ sync.cutoffDateShort }}</b>（今日 {{ sync.clockShort }} 已同步），今日请假次个工作日计入
+                </template>
+                <template v-else>
+                  数据截至 <b>{{ sync.cutoffDateShort }}</b>（{{ sync.timeShort }} 同步），之后请假未计入
+                </template>
               </span>
               <span v-else>休假记录尚未从钉钉同步，余额可能偏大</span>
             </p>
