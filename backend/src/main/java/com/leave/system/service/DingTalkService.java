@@ -2,8 +2,9 @@ package com.leave.system.service;
 
 public interface DingTalkService {
     /**
-     * Sync leave data from DingTalk for the last week.
-     * 同步入账后会按人汇总, 给本次实际被扣减的人发钉钉工作通知 (定时任务与手动触发都走这里)。
+     * Sync leave data from DingTalk (through yesterday 23:59:59).
+     * 同步入账后会按人汇总, 给本次实际被扣减的人发钉钉工作通知 (定时任务与手动触发都走这里);
+     * 12 月 1 日 (工作日) 及 12 月每周一会合并发送上年结转到期提醒。
      */
     void syncLeaveData();
 
@@ -15,8 +16,8 @@ public interface DingTalkService {
     void syncLeaveData(boolean notify);
 
     /**
-     * 12 月 1 日的单独到期提醒: 给上年结转还有剩余的人发一条。
-     * 12 月的周一由每周同步顺带发送, 所以当天是周一则跳过, 避免重复。
+     * 单独补发「上年结转年底作废」提醒 (兼容保留接口)。
+     * 工作日 (周一~周五) 已合并至 09:30 同步任务一并发送, 工作日调用时自动跳过 (试发白名单模式除外)。
      */
     void sendExpiryReminders();
 

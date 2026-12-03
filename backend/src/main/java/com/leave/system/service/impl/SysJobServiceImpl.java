@@ -205,9 +205,15 @@ public class SysJobServiceImpl implements SysJobService, InitializingBean {
             if (job == null) {
                 return;
             }
-            job.setLastRunTime(LocalDateTime.now());
+            LocalDateTime now = LocalDateTime.now();
+            // 仅在执行成功时推进 lastRunTime (表示上次成功同步/执行时间);
+            // 失败时保留上一次成功的时间, 避免首页把失败的同步误显示为「今日已同步」。
+            if (status == 0) {
+                job.setLastRunTime(now);
+            }
             job.setLastRunStatus(status);
             job.setLastRunResult(result);
+            job.setUpdateTime(now);
             jobMapper.updateJob(job);
         } catch (Exception e) {
             log.error("Failed to record run result for job {}", jobId, e);

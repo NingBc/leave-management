@@ -3,15 +3,15 @@
 <mapper namespace="com.leave.system.mapper.SysJobMapper">
 
     <select id="selectActiveJobs" resultType="com.leave.system.entity.SysJob">
-        SELECT * FROM sys_job WHERE status = 0
+        SELECT * FROM sys_job WHERE status = 0 AND deleted = 0
     </select>
 
     <select id="selectJobById" resultType="com.leave.system.entity.SysJob">
-        SELECT * FROM sys_job WHERE id = #{id}
+        SELECT * FROM sys_job WHERE id = #{id} AND deleted = 0
     </select>
 
     <select id="selectAllJobs" resultType="com.leave.system.entity.SysJob">
-        SELECT * FROM sys_job
+        SELECT * FROM sys_job WHERE deleted = 0
     </select>
 
     <insert id="insertJob" useGeneratedKeys="true" keyProperty="id">

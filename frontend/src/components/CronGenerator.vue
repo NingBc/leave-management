@@ -2,22 +2,22 @@
   <div class="cron-generator">
     <el-form :inline="true" size="small">
       <el-form-item label="执行周期">
-        <el-select v-model="frequencyType" style="width: 120px">
+        <el-select v-model="frequencyType" style="width: 150px">
           <el-option label="每天" value="daily" />
+          <el-option label="工作日（周一至周五）" value="workday" />
           <el-option label="每周" value="weekly" />
           <el-option label="每月" value="monthly" />
           <el-option label="自定义" value="custom" />
         </el-select>
       </el-form-item>
 
-      <!-- 每天：选择时间 -->
-      <el-form-item v-if="frequencyType === 'daily'" label="执行时间">
+      <!-- 每天 / 工作日：选择时间 -->
+      <el-form-item v-if="frequencyType === 'daily' || frequencyType === 'workday'" label="执行时间">
         <el-time-picker
           v-model="dailyTime"
           format="HH:mm"
           value-format="HH:mm"
           placeholder="选择时间"
-         
         />
       </el-form-item>
 
@@ -94,16 +94,21 @@ const monthDay = ref(1)
 const monthlyTime = ref('10:00')
 const customCron = ref('')
 
+const SINGLE_WEEKDAYS = new Set(['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'])
+
 // Function definitions before computed properties
 const generateCronExpression = () => {
   if (frequencyType.value === 'daily') {
-    const [hour, minute] = dailyTime.value.split(':')
+    const [hour, minute] = (dailyTime.value || '10:00').split(':')
     return `0 ${minute} ${hour} * * ?`
+  } else if (frequencyType.value === 'workday') {
+    const [hour, minute] = (dailyTime.value || '01:30').split(':')
+    return `0 ${minute} ${hour} ? * MON-FRI`
   } else if (frequencyType.value === 'weekly') {
-    const [hour, minute] = weeklyTime.value.split(':')
+    const [hour, minute] = (weeklyTime.value || '10:00').split(':')
     return `0 ${minute} ${hour} ? * ${weekDay.value}`
   } else if (frequencyType.value === 'monthly') {
-    const [hour, minute] = monthlyTime.value.split(':')
+    const [hour, minute] = (monthlyTime.value || '10:00').split(':')
     return `0 ${minute} ${hour} ${monthDay.value} * ?`
   }
   return ''
@@ -122,7 +127,7 @@ const parseCron = (cron) => {
     return
   }
 
-  const parts = cron.split(' ')
+  const parts = cron.trim().split(/\s+/)
   if (parts.length < 6) {
     frequencyType.value = 'custom'
     customCron.value = cron
@@ -130,25 +135,35 @@ const parseCron = (cron) => {
   }
 
   const [sec, min, hour, dayOfMonth, month, dayOfWeek] = parts
+  if (sec !== '0' || [min, hour].some(v => /[*/,-]/.test(v))) {
+    frequencyType.value = 'custom'
+    customCron.value = cron
+    return
+  }
 
   // Time string format HH:mm
   const timeStr = `${hour.padStart(2, '0')}:${min.padStart(2, '0')}`
 
   // Check Daily: 0 min hour * * ?
-  if (dayOfMonth === '*' && month === '*' && dayOfWeek === '?') {
+  if (dayOfMonth === '*' && month === '*' && (dayOfWeek === '?' || dayOfWeek === '*')) {
     frequencyType.value = 'daily'
     dailyTime.value = timeStr
-  } 
-  // Check Weekly: 0 min hour ? * weekDay
-  else if (dayOfMonth === '?' && month === '*' && dayOfWeek !== '*' && dayOfWeek !== '?') {
+  }
+  // Check Workday: 0 min hour ? * MON-FRI
+  else if ((dayOfMonth === '?' || dayOfMonth === '*') && month === '*' && (dayOfWeek === 'MON-FRI' || dayOfWeek === '2-6')) {
+    frequencyType.value = 'workday'
+    dailyTime.value = timeStr
+  }
+  // Check Weekly: 0 min hour ? * MON
+  else if (dayOfMonth === '?' && month === '*' && SINGLE_WEEKDAYS.has(dayOfWeek)) {
     frequencyType.value = 'weekly'
     weekDay.value = dayOfWeek
     weeklyTime.value = timeStr
   }
   // Check Monthly: 0 min hour dayOfMonth * ?
-  else if (dayOfMonth !== '*' && dayOfMonth !== '?' && month === '*' && dayOfWeek === '?') {
+  else if (/^\d+$/.test(dayOfMonth) && month === '*' && dayOfWeek === '?') {
     frequencyType.value = 'monthly'
-    monthDay.value = parseInt(dayOfMonth)
+    monthDay.value = parseInt(dayOfMonth, 10)
     monthlyTime.value = timeStr
   }
   // Custom
@@ -168,6 +183,8 @@ const cronExpression = computed(() => {
 const cronDescription = computed(() => {
   if (frequencyType.value === 'daily') {
     return `每天 ${dailyTime.value} 执行`
+  } else if (frequencyType.value === 'workday') {
+    return `工作日（周一至周五） ${dailyTime.value} 执行`
   } else if (frequencyType.value === 'weekly') {
     const dayNames = { MON: '周一', TUE: '周二', WED: '周三', THU: '周四', FRI: '周五', SAT: '周六', SUN: '周日' }
     return `每${dayNames[weekDay.value] || weekDay.value} ${weeklyTime.value} 执行`

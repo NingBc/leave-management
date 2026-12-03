@@ -78,16 +78,18 @@ public final class LeaveNoticeText {
         if (hasDeduction) {
             if (deductions.size() == 1) {
                 Map.Entry<LocalDate, BigDecimal> only = deductions.entrySet().iterator().next();
-                lines.add(formatDate(today, only.getKey()) + " 扣减 " + days(only.getValue()));
-                blocks.add(formatDate(today, only.getKey()) + " 扣减 **" + days(only.getValue()) + "**");
+                String dateLabel = formatDateWithWeekday(today, only.getKey());
+                lines.add(dateLabel + "扣减 " + days(only.getValue()));
+                blocks.add(dateLabel + "扣减 **" + days(only.getValue()) + "**");
             } else {
                 BigDecimal total = deductions.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
                 lines.add("共扣减 " + days(total) + "：");
                 blocks.add("共扣减 **" + days(total) + "**：");
                 List<String> items = new ArrayList<>();
                 deductions.forEach((date, d) -> {
-                    lines.add(formatDate(today, date) + " " + days(d));
-                    items.add("- " + formatDate(today, date) + "　" + days(d));
+                    String dateLabel = formatDateWithWeekday(today, date);
+                    lines.add(dateLabel + " " + days(d));
+                    items.add("- " + dateLabel + "　" + days(d));
                 });
                 blocks.add(String.join("\n", items));
             }
@@ -132,9 +134,10 @@ public final class LeaveNoticeText {
         return new Message(title, String.join("\n", lines), String.join("\n\n", blocks));
     }
 
-    /** 12 月的周一才追加到期提醒内容 (12 月 1 日不是周一时由单独的任务补发) */
+    /** 12 月 1 日及 12 月的每周一追加到期提醒 (12/1 落在周末时自动在 12 月首个周一随 09:30 同步任务发送) */
     public static boolean isExpiryReminderDay(LocalDate date) {
-        return date.getMonthValue() == 12 && date.getDayOfWeek() == DayOfWeek.MONDAY;
+        return date.getMonthValue() == 12
+                && (date.getDayOfWeek() == DayOfWeek.MONDAY || date.getDayOfMonth() == 1);
     }
 
     /**
@@ -155,6 +158,23 @@ public final class LeaveNoticeText {
         return date.getYear() == today.getYear()
                 ? date.getMonthValue() + "月" + date.getDayOfMonth() + "日"
                 : date.getYear() + "年" + date.getMonthValue() + "月" + date.getDayOfMonth() + "日";
+    }
+
+    /** 扣减明细日期带上中文星期, 例如「12月3日（周四）」或跨年「2025年12月30日（周二）」 */
+    private static String formatDateWithWeekday(LocalDate today, LocalDate date) {
+        return formatDate(today, date) + "（" + weekday(date) + "）";
+    }
+
+    private static String weekday(LocalDate date) {
+        return switch (date.getDayOfWeek()) {
+            case MONDAY -> "周一";
+            case TUESDAY -> "周二";
+            case WEDNESDAY -> "周三";
+            case THURSDAY -> "周四";
+            case FRIDAY -> "周五";
+            case SATURDAY -> "周六";
+            case SUNDAY -> "周日";
+        };
     }
 
     /** 1.0 -> "1天", 0.50 -> "0.5天", 10 -> "10天" */

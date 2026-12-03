@@ -26,9 +26,11 @@ export const describeCron = (cron) => {
   if (dayOfMonth === '*' && month === '*' && (dayOfWeek === '?' || dayOfWeek === '*')) {
     return `每天 ${time}`
   }
-  if (dayOfMonth === '?' && month === '*' && dayOfWeek !== '*' && dayOfWeek !== '?') {
-    const name = WEEK_NAMES[dayOfWeek] || dayOfWeek
-    return `每${name} ${time}`
+  if ((dayOfMonth === '?' || dayOfMonth === '*') && month === '*' && (dayOfWeek === 'MON-FRI' || dayOfWeek === '2-6')) {
+    return `工作日 ${time}`
+  }
+  if (dayOfMonth === '?' && month === '*' && WEEK_NAMES[dayOfWeek]) {
+    return `每${WEEK_NAMES[dayOfWeek]} ${time}`
   }
   if (dayOfMonth !== '*' && dayOfMonth !== '?' && month === '*' && dayOfWeek === '?') {
     return `每月 ${dayOfMonth} 号 ${time}`

@@ -128,11 +128,11 @@ class DingTalkNoticeSnapshotTest {
     }
 
     @Test
-    @DisplayName("12/1 补发: 收到的人 = 页面「结转将作废」的人, 天数一致, 文案无异常")
+    @DisplayName("12/1 工作日同步: 收到的人 = 页面「结转将作废」的人, 天数一致, 文案无异常")
     void december1stReminderMatchesCarryOverPage() {
         dingTalk.today = LocalDate.of(2026, 12, 1);
 
-        dingTalk.sendExpiryReminders();
+        dingTalk.syncLeaveData();
 
         // 页面汇总接口算出的「结转将作废」的人和天数
         CarryOverExpiryDTO page = leaveService.getCarryOverExpiry(YEAR);
@@ -146,7 +146,7 @@ class DingTalkNoticeSnapshotTest {
             }
         }
 
-        System.out.printf("[12/1 补发] 可通知 %d 人; 收到提醒 %d 人; 页面汇总 %d 人 共 %s 天%n",
+        System.out.printf("[12/1 同步合并提醒] 可通知 %d 人; 收到提醒 %d 人; 页面汇总 %d 人 共 %s 天%n",
                 notifiable.size(), dingTalk.sent.size(), page.getUserCount(), page.getTotalDays());
         assertEquals(expected, dingTalk.sent.keySet(), "收到提醒的人应恰好是结转>0 的在职员工");
         assertEquals(page.getUserCount(), dingTalk.sent.size(), "人数应与页面汇总一致");
@@ -158,10 +158,9 @@ class DingTalkNoticeSnapshotTest {
             assertTrue(text.startsWith("【年假到期提醒】"), text);
             assertFalse(text.contains("null") || text.contains("NaN"), text);
             assertTrue(text.contains("12月31日 后作废"), text);
-            assertTrue(text.contains("数据"), "单独补发要写数据截止: " + text);
             assertTrue(text.length() < 500, text);
         }
-        System.out.println("[12/1 补发] 示例文案(无姓名):\n" + all.get(0));
+        System.out.println("[12/1 同步合并提醒] 示例文案(无姓名):\n" + all.get(0));
     }
 
     @Test
@@ -188,7 +187,7 @@ class DingTalkNoticeSnapshotTest {
             String text = msgs.get(0);
             assertTrue(text.startsWith("【年假扣减通知】"), text);
             assertFalse(text.contains("null") || text.contains("NaN"), text);
-            assertTrue(text.contains("11月27日 扣减 1天"), text);
+            assertTrue(text.contains("11月27日（周五）扣减 1天"), text);
             BigDecimal balance = leaveService.getAccount(u.getId(), YEAR).getTotalBalance();
             if (balance.signum() < 0) {
                 overdrawn++;

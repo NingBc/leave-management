@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -974,23 +975,50 @@ public class LeaveServiceImpl implements LeaveService {
         return result;
     }
 
+    private static final ZoneId BEIJING_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter SYNC_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
     /**
-     * 查询钉钉同步任务的上次执行时间。列表接口按用户逐行填充 DTO, 这个值对所有行都一样,
-     * 必须在循环外查一次 —— 旧实现每个用户都全表扫一遍 sys_job。
+     * 查询钉钉同步任务的上次执行时间 (统一转为北京时间)。列表接口按用户逐行填充 DTO,
+     * 这个值对所有行都一样, 必须在循环外查一次 —— 旧实现每个用户都全表扫一遍 sys_job。
+     *
+     * <p>
+     * 生产服务器 JVM 为 UTC, {@code sys_job.last_run_time} 落库的是服务器本地时间 (UTC);
+     * 按服务器默认时区还原瞬间再转 {@code Asia/Shanghai}: 在 UTC 服务器上自动 +8 小时,
+     * 在国内东八区开发机上保持原值, 不会重复加 8 小时。
      */
     private String resolveLastSyncTime() {
         try {
-            return jobMapper.selectAllJobs().stream()
+            List<SysJob> syncJobs = jobMapper.selectAllJobs().stream()
                     .filter(j -> j.getInvokeTarget() != null && j.getInvokeTarget().contains("syncLeaveData"))
+                    .filter(j -> j.getLastRunTime() != null)
+                    .collect(Collectors.toList());
+
+            // 优先取启用中 (status == 0 或未设状态) 的同步任务中最新的一次, 兜底取全部同步任务中最新的
+            Optional<LocalDateTime> latestActive = syncJobs.stream()
+                    .filter(j -> j.getStatus() == null || j.getStatus() == 0)
                     .map(SysJob::getLastRunTime)
-                    .filter(Objects::nonNull)
-                    .findFirst()
-                    .map(t -> t.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")))
+                    .max(Comparator.naturalOrder());
+
+            Optional<LocalDateTime> latest = latestActive.isPresent()
+                    ? latestActive
+                    : syncJobs.stream().map(SysJob::getLastRunTime).max(Comparator.naturalOrder());
+
+            return latest
+                    .map(t -> formatSyncTimeBeijing(t, ZoneId.systemDefault()))
                     .orElse("暂无同步记录");
         } catch (Exception e) {
             log.error("Failed to fetch last sync time", e);
             return "获取失败";
         }
+    }
+
+    /** 将服务器默认时区的同步时间转换为北京时间字符串 (单独抽离便于单测覆盖 UTC 与 CST 两种环境) */
+    public static String formatSyncTimeBeijing(LocalDateTime serverLocalTime, ZoneId serverZone) {
+        return serverLocalTime.atZone(serverZone)
+                .withZoneSameInstant(BEIJING_ZONE)
+                .toLocalDateTime()
+                .format(SYNC_TIME_FORMATTER);
     }
 
     private LeaveAccountDTO fillAccountDTO(LeaveAccountDTO dto, Long userId, Integer year) {

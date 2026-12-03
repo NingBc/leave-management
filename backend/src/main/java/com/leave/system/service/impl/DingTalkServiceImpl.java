@@ -34,6 +34,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.DayOfWeek;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.AbstractMap;
 import java.util.Collections;
@@ -41,11 +42,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 @Service("dingTalkService")
 public class DingTalkServiceImpl implements DingTalkService {
 
     private static final Logger log = LoggerFactory.getLogger(DingTalkServiceImpl.class);
+
+    /**
+     * 同步防重入锁: 防止定时任务、手动点击「立即执行」与 1 月 1 日年终结转前置同步并发撞车,
+     * 导致同一天的请假被两个线程同时查到 diff > 0 而双倍扣假。
+     */
+    private final ReentrantLock syncLock = new ReentrantLock();
 
     @Autowired
     private DingTalkConfig dingTalkConfig;
@@ -66,9 +74,11 @@ public class DingTalkServiceImpl implements DingTalkService {
     @Lazy
     private DingTalkServiceImpl self;
 
-    /** 当前日期。单独成方法, 便于测试里模拟 12 月 / 周一 */
+    private static final ZoneId BEIJING_ZONE = ZoneId.of("Asia/Shanghai");
+
+    /** 当前日期 (按北京时间, 避免 UTC 服务器在凌晨 00:00~07:59 手动触发时日期少一天)。单独成方法, 便于测试里模拟 12 月 / 周一 */
     protected LocalDate today() {
-        return LocalDate.now();
+        return LocalDate.now(BEIJING_ZONE);
     }
 
     /** 当天已发过到期提醒的日期, 防止同一天里周一手动同步 + 定时同步重复发。仅内存, 重启即清空。 */
@@ -81,23 +91,49 @@ public class DingTalkServiceImpl implements DingTalkService {
 
     @Override
     public void syncLeaveData(boolean notify) {
+        // 防重入保护:
+        // - 常规/手动同步 (notify=true): 若已有同步在运行, 直接跳过, 避免连点或并发造成重复扣减;
+        // - 年终结转前置同步 (notify=false): 等待在途同步完成后串行执行, 确保结转不读到半成品数据。
+        if (notify) {
+            if (!syncLock.tryLock()) {
+                log.warn("⚠️ DingTalk leave data sync is already running, skipping duplicate trigger.");
+                return;
+            }
+        } else {
+            syncLock.lock();
+        }
+
+        try {
+            doSyncLeaveData(notify);
+        } finally {
+            syncLock.unlock();
+        }
+    }
+
+    private void doSyncLeaveData(boolean notify) {
         log.info("Starting DingTalk leave data sync (notify={})...", notify);
         // 本次同步实际新扣减的 用户 -> (日期 -> 天数)。只记录真正入账成功的差额,
         // 所以同一笔不会在下一次同步 (回看 27 天) 时被重复通知。
         Map<Long, TreeMap<LocalDate, BigDecimal>> appliedByUser = new HashMap<>();
         List<SysUser> users = Collections.emptyList();
+        RuntimeException syncFailure = null;
         try {
             String accessToken = getAccessToken();
             log.info("AccessToken fetched successfully.");
 
-            // Calculate date range: based on lookback days from config
+            // 拉取区间截至昨日 23:59:59 (T+1), 避免员工当天请假审批后临时撤销/改签导致本地多扣不退。
+            // 起始日按配置回看 N 天 (默认 27 天), 兜底补批请假和偶发失败, 且不增加 API 调用次数。
             LocalDate today = today();
             int lookbackDays = dingTalkConfig.getSyncLookbackDays();
-            LocalDate lastWeek = today.minusDays(lookbackDays);
-            log.info("Sync lookback period: {} days", lookbackDays);
+            LocalDate toDate = today.minusDays(1);
+            LocalDate fromDate = today.minusDays(Math.max(lookbackDays, 1));
+            if (fromDate.isAfter(toDate)) {
+                fromDate = toDate;
+            }
+            log.info("Sync lookback period: {} days (window {} to {})", lookbackDays, fromDate, toDate);
 
-            String fromDateStr = lastWeek.atStartOfDay().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-            String toDateStr = today.atTime(23, 59, 59).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            String fromDateStr = fromDate.atStartOfDay().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            String toDateStr = toDate.atTime(23, 59, 59).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
             log.info("Syncing data from {} to {}", fromDateStr, toDateStr);
 
             // Get users with dingtalkUserId
@@ -109,10 +145,16 @@ public class DingTalkServiceImpl implements DingTalkService {
             log.info("Found {} users to sync.", users.size());
 
             // Sequential sync with a small delay to respect DingTalk QPS limits (max 20/s)
+            int fetchedOk = 0;
+            int fetchedFail = 0;
             for (SysUser user : users) {
                 log.info("Fetching data for user: {} (DingTalk ID: {})", user.getUsername(), user.getDingtalkUserId());
                 TreeMap<LocalDate, BigDecimal> applied = new TreeMap<>();
-                fetchForSingleUser(accessToken, fromDateStr, toDateStr, user, applied);
+                if (fetchForSingleUser(accessToken, fromDateStr, toDateStr, user, applied)) {
+                    fetchedOk++;
+                } else {
+                    fetchedFail++;
+                }
                 if (!applied.isEmpty()) {
                     appliedByUser.put(user.getId(), applied);
                 }
@@ -126,18 +168,31 @@ public class DingTalkServiceImpl implements DingTalkService {
                 }
             }
 
-            log.info("DingTalk leave data sync completed.");
+            if (fetchedOk == 0 && fetchedFail > 0) {
+                // 全员拉取失败 (典型: 钉钉免费额度 1 万次耗尽 90020 / IP 不在白名单 / 网络中断),
+                // 不能静默算成功, 否则定时任务列表标绿且误刷新「上次同步时间」。
+                throw new IllegalStateException("钉钉年假数据全员拉取失败 (" + fetchedFail
+                        + " 人), 请检查钉钉月度调用额度、接口权限或网络, 详见日志");
+            }
+
+            log.info("DingTalk leave data sync completed (ok={}, failed={}).", fetchedOk, fetchedFail);
         } catch (Exception e) {
             log.error("Error syncing DingTalk data", e);
+            // 顶层失败 (如获取 token 失败、数据库查询异常) 不能静默吞掉,
+            // 否则定时任务列表会误判为「执行成功」并错误刷新「上次同步时间」。
+            syncFailure = (e instanceof RuntimeException) ? (RuntimeException) e
+                    : new RuntimeException("钉钉同步失败: " + e.getMessage(), e);
         }
 
         // 通知放在同步 try 块之外: 无论同步中途是否出错, 已经入账的扣减都应该通知到;
+        // 若同步整体失败 (如全员拉取失败), 不发送未同步的到期提醒, 避免占位导致修复重跑后漏发。
         // 通知本身出任何问题也只记日志, 不能影响同步结果。
-        if (notify && !users.isEmpty()) {
+        if (notify && !users.isEmpty() && (syncFailure == null || !appliedByUser.isEmpty())) {
             try {
                 LocalDate today = today();
                 boolean testMode = isTestMode();
-                boolean includeExpiry = LeaveNoticeText.isExpiryReminderDay(today)
+                boolean includeExpiry = syncFailure == null
+                        && LeaveNoticeText.isExpiryReminderDay(today)
                         && (testMode || !today.equals(lastExpiryReminderDate));
                 NoticeRun run = notifyUsers(users, appliedByUser, includeExpiry, false);
                 // 只有真发了且没有失败才记「当天已发」: 全部失败 (如 IP 不在白名单) 时不能把重跑也堵死。
@@ -150,16 +205,22 @@ public class DingTalkServiceImpl implements DingTalkService {
                 log.error("Error sending leave notices after sync", e);
             }
         }
+
+        if (syncFailure != null) {
+            throw syncFailure;
+        }
     }
 
     @Override
     public void sendExpiryReminders() {
         LocalDate today = today();
-        // 试发 (配了白名单) 时绕过「周一跳过」和「当天已发」两条规则: 试发可能就在周一做,
+        // 试发 (配了白名单) 时绕过「工作日跳过」和「当天已发」两条规则: 试发可能在任意工作日做,
         // 也可能在 12/1 定时任务跑过之后做, 都得能真发出去; 并且不占用「当天已发」标记。
         boolean testMode = isTestMode();
-        if (!testMode && today.getDayOfWeek() == DayOfWeek.MONDAY) {
-            log.info("今天是周一, 到期提醒由每周同步任务一并发送, 跳过单独提醒");
+        DayOfWeek dow = today.getDayOfWeek();
+        boolean isWorkday = dow != DayOfWeek.SATURDAY && dow != DayOfWeek.SUNDAY;
+        if (!testMode && isWorkday) {
+            log.info("今天是工作日 ({}), 到期提醒已合并至 09:30 同步任务一并发送, 跳过单独提醒", dow);
             return;
         }
         if (!testMode && today.equals(lastExpiryReminderDate)) {
@@ -219,9 +280,12 @@ public class DingTalkServiceImpl implements DingTalkService {
             }
             try {
                 LeaveAccountDTO account = leaveService.getAccount(user.getId(), today.getYear());
+                // 拉取区间截至同步日的前一天 (T+1), 故数据截止日为最近一次同步日期减 1 天
+                LocalDate syncDate = LeaveNoticeText.parseSyncDate(account.getLastSyncTime());
+                LocalDate cutoffDate = syncDate != null ? syncDate.minusDays(1) : null;
                 LeaveNoticeText.Message message = LeaveNoticeText.compose(today, deductions,
                         account.getTotalBalance(), account.getCarryOverRemaining(), account.getCarryOverExpiry(),
-                        includeExpiry, showCutoff, LeaveNoticeText.parseSyncDate(account.getLastSyncTime()));
+                        includeExpiry, showCutoff, cutoffDate);
                 if (message != null) {
                     deliver(run, user, message);
                 }
@@ -420,19 +484,21 @@ public class DingTalkServiceImpl implements DingTalkService {
         }
     }
 
-    // Helper to fetch for single user to ensure data integrity
-    private void fetchForSingleUser(String accessToken, String fromDateStr, String toDateStr, SysUser user,
+    // Helper to fetch for single user to ensure data integrity; returns true if API call succeeded
+    private boolean fetchForSingleUser(String accessToken, String fromDateStr, String toDateStr, SysUser user,
             Map<LocalDate, BigDecimal> applied) {
         try {
             String body = fetchLeaveBody(accessToken, fromDateStr, toDateStr, user);
             if (body == null || body.trim().isEmpty()) {
                 log.warn("Empty response body for user: {}", user.getUsername());
-                return;
+                return false;
             }
 
             processResponse(body, user, applied);
+            return true;
         } catch (Exception e) {
             log.error("Error fetching for user " + user.getUsername(), e);
+            return false;
         }
     }
 

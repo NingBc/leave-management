@@ -150,7 +150,7 @@ export const FIELD = {
     short: '今年已休',
     label: '今年已休',
     unit: '天',
-    hint: '本年度已休的年假（含用掉的上年结转），每周一从钉钉同步。'
+    hint: '本年度已休的年假（含用掉的上年结转），工作日每天从钉钉同步截至前一日的数据。'
   },
   totalBalance: {
     short: '当前可休',
@@ -282,18 +282,39 @@ export const fmtDays = (v) => {
  */
 const SYNC_TS = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
 
+/** 计算 'YYYY-MM-DD' 的前一天 (T+1 拉取口径下的数据截止日), 正确处理跨月/跨年 */
+function prevCalendarDate(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number)
+  const prev = new Date(y, m - 1, d - 1)
+  const py = prev.getFullYear()
+  const pm = String(prev.getMonth() + 1).padStart(2, '0')
+  const pd = String(prev.getDate()).padStart(2, '0')
+  return `${py}-${pm}-${pd}`
+}
+
 export function parseSyncTime(raw) {
-  const none = { ok: false, date: '', dateShort: '', full: '', timeShort: '', note: '', daysAgo: null }
+  const none = {
+    ok: false, date: '', dateShort: '', cutoffDate: '', cutoffDateShort: '',
+    full: '', timeShort: '', clockShort: '', note: '', daysAgo: null
+  }
   if (!raw) return none
   const text = String(raw).trim()
   if (SYNC_TS.test(text)) {
     const date = text.slice(0, 10)
-    // dateShort / timeShort 去掉年份和秒: 页面上是一行小字, 「2026-09-28 02:00:00」多出来的部分没人看,
-    // 跨年时「（N 天前）」也足够消歧。
-    // 「已同步至 08-31」还得自己数几天前, 直接把天数算出来更有感知
+    // 后端拉取区间截至同步日的前一天 23:59:59 (T+1), 因此页面「数据已同步至」显示前一日,
+    // 同时保留同步时间 (clockShort / timeShort) 明确告知员工刚刚同步过。
+    const cutoffDate = prevCalendarDate(date)
     return {
-      ok: true, date, dateShort: text.slice(5, 10), full: text, timeShort: text.slice(5, 16),
-      note: '', daysAgo: daysSince(date) ?? 0
+      ok: true,
+      date,
+      dateShort: text.slice(5, 10),
+      cutoffDate,
+      cutoffDateShort: cutoffDate.slice(5, 10),
+      full: text,
+      timeShort: text.slice(5, 16),
+      clockShort: text.slice(11, 16),
+      note: '',
+      daysAgo: daysSince(date) ?? 0
     }
   }
   // 后端给的是说明性文案, 原样透出, 不要套进时间的句式里
